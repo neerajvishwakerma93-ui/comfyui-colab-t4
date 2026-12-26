@@ -1,0 +1,9 @@
+.ipynb_checkpoints/
+__pycache__/
+*.pyc
+outputs/
+sample_scenes/
+*.mp4
+*.mp3
+*.wav
+.DS_Store
