@@ -335,22 +335,28 @@ def start_comfy_if_needed() -> subprocess.Popen | None:
     if not (comfy_dir / "main.py").exists():
         raise FileNotFoundError(f"ComfyUI नहीं मिला: {comfy_dir}। पहले नोटबुक सेल 2 चलाएं।")
 
+    log_path = Path("/content/comfy_server.log" if os.path.exists("/content") else "./comfy_server.log")
+    log_fh = open(log_path, "w", encoding="utf-8")
     print("🚀 ComfyUI लोकल सर्वर शुरू किया जा रहा है (9 सीन बनाने के लिए)...")
     proc = subprocess.Popen(
         [sys.executable, "main.py", "--listen", "127.0.0.1", "--port", "8188"],
         cwd=str(comfy_dir),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=log_fh,
+        stderr=subprocess.STDOUT,
     )
     for _ in range(180):
         if proc.poll() is not None:
-            raise RuntimeError(f"ComfyUI स्टार्ट नहीं हुआ (exit code {proc.returncode})।")
+            log_fh.flush()
+            tail = log_path.read_text(encoding="utf-8", errors="replace")[-1500:]
+            raise RuntimeError(f"ComfyUI स्टार्ट नहीं हुआ (exit code {proc.returncode})।\n{tail}")
         if is_comfy_up():
             print("✅ ComfyUI तैयार है!")
             return proc
         time.sleep(1)
     proc.terminate()
-    raise TimeoutError("ComfyUI 3 मिनट में तैयार नहीं हुआ।")
+    log_fh.flush()
+    tail = log_path.read_text(encoding="utf-8", errors="replace")[-1500:]
+    raise TimeoutError(f"ComfyUI 3 मिनट में तैयार नहीं हुआ।\n{tail}")
 
 
 def detect_checkpoint() -> str:
