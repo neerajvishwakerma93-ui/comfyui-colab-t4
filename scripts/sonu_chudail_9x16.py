@@ -460,10 +460,64 @@ def write_srt(entries: list[tuple[float, float, str]], out_path: Path) -> None:
     out_path.write_text("\n".join(blocks), encoding="utf-8")
 
 
+def _apply_voice_fx(in_mp3: Path, out_mp3: Path, role: str) -> None:
+    """Apply subtle tempo/pitch shaping via ffmpeg so fallback gTTS voices still sound distinct."""
+    # (pitch_factor, tempo_factor)
+    fx = {
+        "narrator": (0.94, 1.10),
+        "sonu": (1.02, 1.14),
+        "sonu_crazy": (1.08, 1.20),
+        "sonu_smirk": (0.98, 1.06),
+        "chudail_panic": (1.22, 1.24),
+    }
+    pitch_f, tempo_f = fx.get(role, (1.0, 1.10))
+    # asetrate changes pitch+speed; atempo compensates to reach target tempo
+    target_rate = int(24000 * pitch_f)
+    comp_tempo = max(0.5, min(2.0, tempo_f / pitch_f))
+    af = f"aresample=24000,asetrate={target_rate},aresample=24000,atempo={comp_tempo:.3f}"
+    tmp_out = out_mp3.with_suffix(".fx.mp3")
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", str(in_mp3), "-af", af, "-c:a", "libmp3lame", "-q:a", "3", str(tmp_out)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    tmp_out.replace(out_mp3)
+
+
 def synth_line(role: str, text: str, out_mp3: Path) -> Path:
+    if out_mp3.exists() and out_mp3.stat().st_size > 1500:
+        print(f"⏭️ ऑडियो कैश से लिया: {out_mp3.name}")
+        return out_mp3
+
     voice, rate, pitch = VOICE_PRESETS[role]
-    cmd = ["edge-tts", "--voice", voice, f"--rate={rate}", f"--pitch={pitch}", "--text", text, "--write-media", str(out_mp3)]
-    subprocess.run(cmd, check=True)
+    # 1. Try edge-tts first (with polite backoff for Colab datacenter IP drops)
+    for attempt in range(1, 3):
+        try:
+            cmd = [
+                "edge-tts", "--voice", voice,
+                f"--rate={rate}", f"--pitch={pitch}",
+                "--text", text, "--write-media", str(out_mp3),
+            ]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            if out_mp3.exists() and out_mp3.stat().st_size > 1500:
+                time.sleep(0.8)
+                return out_mp3
+        except Exception as e:
+            print(f"⚠️ edge-tts कोशिश {attempt}/2 फेल ({role}): {str(e)[:120]}")
+            if out_mp3.exists():
+                out_mp3.unlink(missing_ok=True)
+            time.sleep(1.5 * attempt)
+
+    # 2. Automatic guaranteed fallback: Google TTS (gTTS Hindi) + character pitch/tempo FX
+    print(f"🔄 gTTS हिंदी बैकअप आवाज़ इस्तेमाल हो रही है ({role})...")
+    from gtts import gTTS
+    raw_mp3 = out_mp3.with_suffix(".raw.mp3")
+    gTTS(text=text, lang="hi", tld="co.in", slow=False).save(str(raw_mp3))
+    _apply_voice_fx(raw_mp3, out_mp3, role)
+    raw_mp3.unlink(missing_ok=True)
+    if not (out_mp3.exists() and out_mp3.stat().st_size > 1000):
+        raise RuntimeError(f"ऑडियो नहीं बन पाया: {out_mp3}")
     return out_mp3
 
 
@@ -610,8 +664,15 @@ def burn_hindi_subtitles(in_mp4: Path, srt_path: Path, out_mp4: Path) -> bool:
 def ensure_deps() -> None:
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg नहीं मिला! पहले Colab में सेल 2 चलाएं।")
+    missing = []
     if not shutil.which("edge-tts"):
-        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "edge-tts"], check=True)
+        missing.append("edge-tts")
+    try:
+        import gtts  # noqa: F401
+    except ImportError:
+        missing.append("gTTS")
+    if missing:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", *missing], check=True)
 
 
 def main() -> None:
