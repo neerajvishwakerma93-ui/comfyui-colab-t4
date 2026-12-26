@@ -756,11 +756,16 @@ def main() -> None:
     print(f"📝 सबटाइटल SRT: {SRT_PATH} (burned={sub_ok})")
     print("=" * 65)
 
+    # Only attempt Colab browser download when running directly inside an IPython kernel.
+    # When invoked as a subprocess from a notebook cell, the outer cell handles files.download().
     try:
-        from google.colab import files
-        files.download(str(FINAL_MP4))
-        print("⬇️ वीडियो सीधे आपके Downloads में भेज दिया गया!")
-    except ImportError:
+        from IPython import get_ipython
+        ipy = get_ipython()
+        if ipy is not None and getattr(ipy, "kernel", None) is not None:
+            from google.colab import files
+            files.download(str(FINAL_MP4))
+            print("⬇️ वीडियो सीधे आपके Downloads में भेज दिया गया!")
+    except Exception:
         pass
 
 
